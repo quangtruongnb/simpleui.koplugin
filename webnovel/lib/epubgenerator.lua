@@ -156,6 +156,8 @@ function EpubGenerator.generate(adapter_id, novel_id)
                     id = safe_id,
                     title = ch.title,
                     content = content,
+                    index = ch.index,
+                    order = #chapters + 1,
                 })
             end
         end
@@ -166,7 +168,12 @@ function EpubGenerator.generate(adapter_id, novel_id)
     end
 
     table.sort(chapters, function(a, b)
-        return a.id < b.id
+        local ai = tonumber(a.index)
+        local bi = tonumber(b.index)
+        if ai and bi and ai ~= bi then
+            return ai < bi
+        end
+        return a.order < b.order
     end)
 
     local writer = Archiver.Writer:new()
