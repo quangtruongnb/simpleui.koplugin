@@ -14,8 +14,12 @@ local DownloadManager = {
     on_complete = nil,
     on_error = nil,
     cancelled = false,
+    network_paused = false,
+    adapter_loader = nil,
+    callbacks = nil,
     background_queue = {},
     background_running = false,
+    background_network_paused = false,
     background_callbacks = nil,
 }
 
@@ -31,9 +35,99 @@ function DownloadManager.reset()
     DownloadManager.is_running = false
     DownloadManager.current_task = nil
     DownloadManager.cancelled = false
+    DownloadManager.network_paused = false
+    DownloadManager.adapter_loader = nil
+    DownloadManager.callbacks = nil
     DownloadManager.background_queue = {}
     DownloadManager.background_running = false
+    DownloadManager.background_network_paused = false
     DownloadManager.background_callbacks = nil
+end
+
+local function isNetworkReady()
+    local ok_nm, NetworkMgr = pcall(require, "ui/network/manager")
+    if not ok_nm or not NetworkMgr then
+        return true
+    end
+
+    local connection_checked = false
+    local connection_ready = false
+
+    if NetworkMgr.isOnline then
+        connection_checked = true
+        local ok, value = pcall(function()
+            return NetworkMgr:isOnline()
+        end)
+        connection_ready = connection_ready or (ok and value == true)
+    end
+
+    if NetworkMgr.isConnected then
+        connection_checked = true
+        local ok, value = pcall(function()
+            return NetworkMgr:isConnected()
+        end)
+        connection_ready = connection_ready or (ok and value == true)
+    end
+
+    if connection_checked then
+        return connection_ready
+    end
+
+    if NetworkMgr.isWifiOn then
+        local ok, value = pcall(function()
+            return NetworkMgr:isWifiOn()
+        end)
+        return ok and value == true
+    end
+
+    return true
+end
+
+local function isNetworkError(err)
+    local msg = tostring(err or ""):lower()
+    return msg:find("network", 1, true) ~= nil
+        or msg:find("timeout", 1, true) ~= nil
+        or msg:find("closed", 1, true) ~= nil
+        or msg:find("refused", 1, true) ~= nil
+        or msg:find("unreachable", 1, true) ~= nil
+        or msg:find("host", 1, true) ~= nil
+        or msg:find("dns", 1, true) ~= nil
+end
+
+local function hasPendingForegroundTask()
+    for _, task in ipairs(DownloadManager.queue) do
+        if task.status == "pending" then
+            return true
+        end
+    end
+    return false
+end
+
+local function hasPendingBackgroundTask()
+    for _, task in ipairs(DownloadManager.background_queue) do
+        if task.status == "pending" then
+            return true
+        end
+    end
+    return false
+end
+
+local function pauseForeground(task)
+    if task and task.status == "downloading" then
+        task.status = "pending"
+    end
+    DownloadManager.current_task = nil
+    DownloadManager.is_running = false
+    DownloadManager.network_paused = true
+end
+
+local function pauseBackground(task)
+    if task and task.status == "downloading" then
+        task.status = "pending"
+    end
+    DownloadManager.background_running = false
+    DownloadManager.background_network_paused = true
+    Storage.saveDownloadQueue(DownloadManager.background_queue)
 end
 
 function DownloadManager.addTask(task)
@@ -118,6 +212,13 @@ function DownloadManager.processNextTask(AdapterLoader)
         return
     end
 
+    if not isNetworkReady() then
+        pauseForeground()
+        return
+    end
+
+    DownloadManager.network_paused = false
+
     local next_task = nil
     local next_index = nil
 
@@ -159,6 +260,12 @@ function DownloadManager.processNextTask(AdapterLoader)
     if result then
         next_task.status = "completed"
     else
+        if not isNetworkReady() or isNetworkError(err) then
+            logger.info("DownloadManager: Pausing foreground download until network is ready", err)
+            pauseForeground(next_task)
+            return
+        end
+
         logger.err("DownloadManager: err", err)
         next_task.retries = next_task.retries + 1
         if next_task.retries < DEFAULT_SETTINGS.max_retries then
@@ -189,6 +296,8 @@ function DownloadManager.start(AdapterLoader, callbacks)
         return false
     end
 
+    DownloadManager.adapter_loader = AdapterLoader
+    DownloadManager.callbacks = callbacks
     DownloadManager.on_progress = callbacks and callbacks.on_progress
     DownloadManager.on_complete = callbacks and callbacks.on_complete
     DownloadManager.on_error = callbacks and callbacks.on_error
@@ -238,6 +347,13 @@ function DownloadManager.processBackgroundQueue()
         return
     end
 
+    if not isNetworkReady() then
+        pauseBackground()
+        return
+    end
+
+    DownloadManager.background_network_paused = false
+
     local next_task = nil
     for _, task in ipairs(DownloadManager.background_queue) do
         if task.status == "pending" then
@@ -273,6 +389,12 @@ function DownloadManager.processBackgroundQueue()
     if result then
         next_task.status = "completed"
     else
+        if not isNetworkReady() or isNetworkError(err) then
+            logger.info("DownloadManager: Pausing background download until network is ready", err)
+            pauseBackground(next_task)
+            return
+        end
+
         next_task.retries = next_task.retries + 1
         if next_task.retries < DEFAULT_SETTINGS.max_retries then
             next_task.status = "pending"
@@ -330,6 +452,51 @@ function DownloadManager.resumeBackgroundDownloads(callbacks)
     end
 
     return true
+end
+
+function DownloadManager.onNetworkDisconnected()
+    for _, task in ipairs(DownloadManager.queue) do
+        if task.status == "downloading" then
+            task.status = "pending"
+        end
+    end
+    if DownloadManager.is_running then
+        DownloadManager.network_paused = true
+    end
+    DownloadManager.current_task = nil
+    DownloadManager.is_running = false
+
+    for _, task in ipairs(DownloadManager.background_queue) do
+        if task.status == "downloading" then
+            task.status = "pending"
+        end
+    end
+    if DownloadManager.background_running then
+        DownloadManager.background_network_paused = true
+    end
+    DownloadManager.background_running = false
+    Storage.saveDownloadQueue(DownloadManager.background_queue)
+end
+
+function DownloadManager.onNetworkConnected()
+    if not isNetworkReady() then
+        return
+    end
+
+    if DownloadManager.network_paused and not DownloadManager.is_running
+        and DownloadManager.adapter_loader and hasPendingForegroundTask() then
+        DownloadManager.network_paused = false
+        DownloadManager.cancelled = false
+        DownloadManager.is_running = true
+        DownloadManager.processNextTask(DownloadManager.adapter_loader)
+    end
+
+    if DownloadManager.background_network_paused and not DownloadManager.background_running
+        and hasPendingBackgroundTask() then
+        DownloadManager.background_network_paused = false
+        DownloadManager.cancelled = false
+        DownloadManager.processBackgroundQueue()
+    end
 end
 
 return DownloadManager

@@ -620,6 +620,11 @@ function SimpleUIPlugin:onScreenResize()
 end
 function SimpleUIPlugin:onNetworkConnected()
     if self._simpleui_suspended then return end
+    local ok_dm, DownloadManager = pcall(require, "webnovel/lib/downloadmanager")
+    if ok_dm and DownloadManager and DownloadManager.onNetworkConnected then
+        pcall(function() DownloadManager.onNetworkConnected() end)
+    end
+
     local RUI = package.loaded["apps/reader/readerui"]
     -- If this event was fired by doWifiToggle itself, wifi_optimistic is already
     -- set correctly and the bars are already rebuilt. Skip the reset so the
@@ -637,6 +642,11 @@ end
 
 function SimpleUIPlugin:onNetworkDisconnected()
     if self._simpleui_suspended then return end
+    local ok_dm, DownloadManager = pcall(require, "webnovel/lib/downloadmanager")
+    if ok_dm and DownloadManager and DownloadManager.onNetworkDisconnected then
+        pcall(function() DownloadManager.onNetworkDisconnected() end)
+    end
+
     local RUI = package.loaded["apps/reader/readerui"]
     -- Same rationale as onNetworkConnected above.
     if not Config.wifi_broadcast_self then
