@@ -272,7 +272,7 @@ end
 -- Requires a valid JWT access_token.
 local function fetchChapterFromAPI(slug, chapter_num, token)
     local api_url = API_BASE .. "/chapters/" .. slug .. "/content/" .. tostring(chapter_num) .. "?platform=web"
-    logger.debug("itruyenchu: fetchChapterFromAPI", api_url)
+    logger.dbg("itruyenchu: fetchChapterFromAPI", api_url)
 
     local response, err = Http.get(api_url, {
         ["Authorization"] = "Bearer " .. token,
@@ -300,7 +300,7 @@ local function fetchChapterFromAPI(slug, chapter_num, token)
     end
 
     local s3_url = data.content
-    logger.debug("itruyenchu: fetching S3 url")
+    logger.dbg("itruyenchu: fetching S3 url")
 
     local s3_resp, s3_err = Http.get(s3_url, {})
     if not s3_resp or s3_resp.status ~= 200 then
@@ -320,7 +320,7 @@ local function fetchChapterFromAPI(slug, chapter_num, token)
         return nil
     end
 
-    logger.debug("itruyenchu: fetchChapterFromAPI ok, bytes=", #text)
+    logger.dbg("itruyenchu: fetchChapterFromAPI ok, bytes=", #text)
     return text
 end
 
@@ -336,7 +336,7 @@ local function parseChapterText(text)
             end
         end
     end
-    logger.debug("itruyenchu: parseChapterText paragraphs=", #paragraphs)
+    logger.dbg("itruyenchu: parseChapterText paragraphs=", #paragraphs)
     return table.concat(paragraphs, "\n")
 end
 
@@ -389,7 +389,7 @@ function Adapter:search(keyword, page)
         end
     end
 
-    logger.debug("itruyenchu: search returning", #results, "results")
+    logger.dbg("itruyenchu: search returning", #results, "results")
     return results
 end
 
@@ -554,7 +554,7 @@ function Adapter:getChapterContent(chapter_id)
         logger.err("itruyenchu: invalid chapter_id", chapter_id)
         return nil
     end
-    logger.debug("itruyenchu: getChapterContent url=", url)
+    logger.dbg("itruyenchu: getChapterContent url=", url)
 
     -- Extract slug and chapter number for the content API
     local novel_slug, chapter_num_str = url:match("/truyen/([^/]+)/chuong%-(%d+)")
@@ -563,7 +563,7 @@ function Adapter:getChapterContent(chapter_id)
     -- Try the content API first (requires JWT login)
     local token = AuthManager.getSessionToken(Adapter.id)
     if token and novel_slug and chapter_num then
-        logger.debug("itruyenchu: trying content API for", novel_slug, chapter_num)
+        logger.dbg("itruyenchu: trying content API for", novel_slug, chapter_num)
         local plain_text = fetchChapterFromAPI(novel_slug, chapter_num, token)
         if plain_text then
             local content_html = parseChapterText(plain_text)
@@ -582,7 +582,7 @@ function Adapter:getChapterContent(chapter_id)
                              or page_title
                 chapter_title = chapter_title:match("^%s*(.-)%s*$")
             end
-            logger.debug("itruyenchu: content API path succeeded")
+            logger.dbg("itruyenchu: content API path succeeded")
             return {
                 title = chapter_title,
                 content_html = content_html,
@@ -590,12 +590,12 @@ function Adapter:getChapterContent(chapter_id)
                 prev_chapter_id = prev_chapter_id,
             }
         end
-        logger.debug("itruyenchu: content API failed, falling back to HTML scraping")
+        logger.dbg("itruyenchu: content API failed, falling back to HTML scraping")
     end
 
     local html, err = fetchPage(url)
     if not html then
-        logger.error("itruyenchu: getChapterContent failed", err)
+        logger.err("itruyenchu: getChapterContent failed", err)
         return nil
     end
 
@@ -605,7 +605,7 @@ function Adapter:getChapterContent(chapter_id)
                           or page_title:match("(Ch\xC6\xB0\xC6\xA1ng%s*%d+[^|]*)")
                           or page_title
     chapter_title = chapter_title:match("^%s*(.-)%s*$")
-    logger.debug("itruyenchu: getChapterContent title=", chapter_title)
+    logger.dbg("itruyenchu: getChapterContent title=", chapter_title)
 
     -- Content paragraphs from <div class="content mx-auto">
     -- Each paragraph: <p data-line="N" class="...">text</p>
@@ -616,7 +616,7 @@ function Adapter:getChapterContent(chapter_id)
     if not content_block then
         content_block = html:match('<div class="content mx%-auto">(.-)</div>')
     end
-    logger.debug("itruyenchu: getChapterContent content_block found=", content_block ~= nil)
+    logger.dbg("itruyenchu: getChapterContent content_block found=", content_block ~= nil)
 
     if content_block then
         for data_line, p_content in content_block:gmatch('<p[^>]*data%-line="(%d+)"[^>]*>(.-)</p>') do
@@ -642,7 +642,7 @@ function Adapter:getChapterContent(chapter_id)
         end
     end
 
-    logger.debug("itruyenchu: getChapterContent paragraphs=", #paragraphs)
+    logger.dbg("itruyenchu: getChapterContent paragraphs=", #paragraphs)
 
     local content_html = table.concat(paragraphs, "\n")
 
