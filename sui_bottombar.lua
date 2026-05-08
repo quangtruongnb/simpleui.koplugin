@@ -1426,6 +1426,14 @@ function M.navigate(plugin, action_id, fm_self, tabs, force)
             showUnavailable(_("Homescreen not available."))
         end
 
+    elseif action_id == "webnovel" then
+        local ok_wn, WebNovel = pcall(require, "desktop_modules/module_webnovel")
+        if ok_wn and WebNovel and type(WebNovel.showTab) == "function" then
+            WebNovel.showTab()
+        else
+            showUnavailable(_("WebNovel not available."))
+        end
+
     elseif action_id == "favorites" then
         if fm.collections then fm.collections:onShowColl()
         else showUnavailable(_("Favorites not available.")) end

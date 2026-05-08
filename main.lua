@@ -77,6 +77,7 @@ function SimpleUIPlugin:init()
 
         Config.applyFirstRunDefaults()
         Config.migrateOldCustomSlots()
+        Config.ensureWebNovelTab()
         -- Always run sanitizeQASlots: it cleans both custom QA slot references
         -- and any stale built-in IDs from navbar_tabs.  The function is cheap —
         -- it reads a handful of settings and only writes back when it finds
@@ -394,6 +395,10 @@ function SimpleUIPlugin:init()
             UIManager:scheduleIn(2, function()
                 local ok, reg = pcall(require, "desktop_modules/moduleregistry")
                 if ok and reg then pcall(reg.list) end
+                local ok_wn, WebNovel = pcall(require, "desktop_modules/module_webnovel")
+                if ok_wn and WebNovel and type(WebNovel.preloadBackend) == "function" then
+                    pcall(WebNovel.preloadBackend)
+                end
             end)
             -- Silent automatic update check — 24 h throttle.
             -- scheduleIn(3) ensures it runs after the first paint is stable
@@ -428,6 +433,15 @@ local _PLUGIN_MODULES = {
     "desktop_modules/module_stats_provider",
     "desktop_modules/module_recent",
     "desktop_modules/module_tbr",
+    "desktop_modules/module_webnovel",
+    "webnovel/lib/storage",
+    "webnovel/lib/http",
+    "webnovel/lib/authmanager",
+    "webnovel/lib/contentcleaner",
+    "webnovel/lib/librarymanager",
+    "webnovel/lib/downloadmanager",
+    "webnovel/lib/adapterloader",
+    "webnovel/lib/epubgenerator",
     "desktop_modules/quotes",
 }
 

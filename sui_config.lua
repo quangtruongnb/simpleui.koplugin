@@ -133,6 +133,7 @@ end
 M.ALL_ACTIONS = {
     { id = "home",             label = _("Library"),          icon = M.ICON.library     },
     { id = "homescreen",       label = _("Home"),             icon = M.ICON.ko_home     },
+    { id = "webnovel",         label = _("WebNovel"),         icon = M.ICON.plugin      },
     { id = "collections",      label = _("Collections"),      icon = M.ICON.collections },
     { id = "history",          label = _("History"),          icon = M.ICON.history     },
     { id = "continue",         label = _("Continue"),         icon = M.ICON.continue_   },
@@ -334,6 +335,31 @@ end
 function M.saveTabConfig(tabs)
     _tabs_cache = nil
     G_reader_settings:saveSetting("navbar_tabs", tabs)
+end
+
+function M.ensureWebNovelTab()
+    if G_reader_settings:readSetting("simpleui_webnovel_tab_added_v1") then
+        return
+    end
+    local tabs = M.loadTabConfig()
+    for _, id in ipairs(tabs) do
+        if id == "webnovel" then
+            G_reader_settings:saveSetting("simpleui_webnovel_tab_added_v1", true)
+            return
+        end
+    end
+    if #tabs < M.effectiveMaxTabs() then
+        local insert_at = #tabs + 1
+        for i, id in ipairs(tabs) do
+            if id == "homescreen" then
+                insert_at = i + 1
+                break
+            end
+        end
+        table.insert(tabs, insert_at, "webnovel")
+        M.saveTabConfig(tabs)
+    end
+    G_reader_settings:saveSetting("simpleui_webnovel_tab_added_v1", true)
 end
 
 function M.getNumTabs()
@@ -629,7 +655,7 @@ function M.applyFirstRunDefaults()
         G_reader_settings:saveSetting("navbar_mode",           "both")
         G_reader_settings:saveSetting("navbar_bar_size",       "default")
         G_reader_settings:saveSetting("navbar_tabs",
-            { "home", "homescreen", "history", "continue", "power" })
+            { "home", "homescreen", "webnovel", "history", "continue", "power" })
 
         -- Top bar: clock left, battery + wifi right; rest hidden
         M.saveTopbarConfig({
