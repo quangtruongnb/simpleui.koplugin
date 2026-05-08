@@ -27,7 +27,7 @@ local DEFAULT_SETTINGS = {
     concurrency = 1,
     max_retries = 3,
     retry_delay_ms = 1000,
-    default_delay_ms = 2000,
+    default_delay_ms = 500,
 }
 
 function DownloadManager.reset()
@@ -143,12 +143,19 @@ end
 
 function DownloadManager.addChapters(adapter_id, novel_id, chapters)
     for _, chapter in ipairs(chapters) do
-        DownloadManager.addTask({
-            adapter_id = adapter_id,
-            novel_id = novel_id,
-            chapter_id = chapter.id,
-            chapter_title = chapter.title,
-        })
+        -- Skip chapters that are already downloaded on disk
+        local chapter_path = LibraryManager.getChapterPath(adapter_id, novel_id, chapter.id)
+        if not Storage.fileExists(chapter_path) then
+            DownloadManager.addTask({
+                adapter_id = adapter_id,
+                novel_id = novel_id,
+                chapter_id = chapter.id,
+                chapter_title = chapter.title,
+            })
+        else
+            -- Ensure it's tracked as downloaded in the library
+            LibraryManager.markChapterDownloaded(adapter_id, novel_id, chapter.id)
+        end
     end
 end
 
@@ -220,12 +227,10 @@ function DownloadManager.processNextTask(AdapterLoader)
     DownloadManager.network_paused = false
 
     local next_task = nil
-    local next_index = nil
 
-    for i, task in ipairs(DownloadManager.queue) do
+    for _, task in ipairs(DownloadManager.queue) do
         if task.status == "pending" then
             next_task = task
-            next_index = i
             break
         end
     end
@@ -241,53 +246,66 @@ function DownloadManager.processNextTask(AdapterLoader)
     DownloadManager.current_task = next_task
     next_task.status = "downloading"
 
-    if DownloadManager.on_progress then
-        DownloadManager.on_progress(DownloadManager.getProgress())
-    end
-
-    local adapter = AdapterLoader.getAdapter(next_task.adapter_id)
-    if not adapter then
-        next_task.status = "failed"
-        next_task.error = "Adapter not found"
-        if DownloadManager.on_error then
-            DownloadManager.on_error(next_task, "Adapter not found")
-        end
-        DownloadManager.processNextTask(AdapterLoader)
-        return
-    end
-
-    local result, err = DownloadManager.downloadChapter(adapter, next_task.novel_id, next_task.chapter_id)
-    if result then
-        next_task.status = "completed"
-    else
-        if not isNetworkReady() or isNetworkError(err) then
-            logger.info("DownloadManager: Pausing foreground download until network is ready", err)
-            pauseForeground(next_task)
+    -- Yield to event loop first so the UI can repaint progress *before*
+    -- we block on the synchronous HTTP request.  This is the key fix for
+    -- the "stuck at 0/n" bug — without this yield the InfoMessage never
+    -- gets a chance to redraw.
+    local UIManager = require("ui/uimanager")
+    UIManager:scheduleIn(0.01, function()
+        if DownloadManager.cancelled then
+            DownloadManager.is_running = false
             return
         end
 
-        logger.err("DownloadManager: err", err)
-        next_task.retries = next_task.retries + 1
-        if next_task.retries < DEFAULT_SETTINGS.max_retries then
-            next_task.status = "pending"
-            logger.info("DownloadManager: Retry", next_task.chapter_id, "attempt", next_task.retries)
-        else
+        local adapter = AdapterLoader.getAdapter(next_task.adapter_id)
+        if not adapter then
             next_task.status = "failed"
-            next_task.error = err
+            next_task.error = "Adapter not found"
             if DownloadManager.on_error then
-                DownloadManager.on_error(next_task, err)
+                DownloadManager.on_error(next_task, "Adapter not found")
+            end
+            DownloadManager.processNextTask(AdapterLoader)
+            return
+        end
+
+        local result, err = DownloadManager.downloadChapter(adapter, next_task.novel_id, next_task.chapter_id)
+        if result then
+            next_task.status = "completed"
+        else
+            if not isNetworkReady() or isNetworkError(err) then
+                logger.info("DownloadManager: Pausing foreground download until network is ready", err)
+                pauseForeground(next_task)
+                return
+            end
+
+            logger.err("DownloadManager: err", err)
+            next_task.retries = next_task.retries + 1
+            if next_task.retries < DEFAULT_SETTINGS.max_retries then
+                next_task.status = "pending"
+                logger.info("DownloadManager: Retry", next_task.chapter_id, "attempt", next_task.retries)
+            else
+                next_task.status = "failed"
+                next_task.error = err
+                if DownloadManager.on_error then
+                    DownloadManager.on_error(next_task, err)
+                end
             end
         end
-    end
 
-    local delay = DEFAULT_SETTINGS.default_delay_ms
-    if adapter.rate_limit and adapter.rate_limit.delay_between_chapters_ms then
-        delay = adapter.rate_limit.delay_between_chapters_ms
-    end
+        -- Fire progress callback *after* the download so the count reflects
+        -- the just-completed chapter.
+        if DownloadManager.on_progress then
+            DownloadManager.on_progress(DownloadManager.getProgress())
+        end
 
-    local UIManager = require("ui/uimanager")
-    UIManager:scheduleIn(delay / 1000, function()
-        DownloadManager.processNextTask(AdapterLoader)
+        local delay = DEFAULT_SETTINGS.default_delay_ms
+        if adapter.rate_limit and adapter.rate_limit.delay_between_chapters_ms then
+            delay = adapter.rate_limit.delay_between_chapters_ms
+        end
+
+        UIManager:scheduleIn(delay / 1000, function()
+            DownloadManager.processNextTask(AdapterLoader)
+        end)
     end)
 end
 
@@ -318,14 +336,20 @@ end
 
 function DownloadManager.downloadInBackground(adapter_id, novel_id, chapters, callbacks)
     for _, chapter in ipairs(chapters) do
-        table.insert(DownloadManager.background_queue, {
-            adapter_id = adapter_id,
-            novel_id = novel_id,
-            chapter_id = chapter.id,
-            chapter_title = chapter.title,
-            retries = 0,
-            status = "pending",
-        })
+        -- Skip chapters already downloaded on disk
+        local chapter_path = LibraryManager.getChapterPath(adapter_id, novel_id, chapter.id)
+        if not Storage.fileExists(chapter_path) then
+            table.insert(DownloadManager.background_queue, {
+                adapter_id = adapter_id,
+                novel_id = novel_id,
+                chapter_id = chapter.id,
+                chapter_title = chapter.title,
+                retries = 0,
+                status = "pending",
+            })
+        else
+            LibraryManager.markChapterDownloaded(adapter_id, novel_id, chapter.id)
+        end
     end
 
     Storage.saveDownloadQueue(DownloadManager.background_queue)

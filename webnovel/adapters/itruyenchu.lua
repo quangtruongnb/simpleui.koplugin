@@ -573,15 +573,9 @@ function Adapter:getChapterContent(chapter_id)
             end
             next_chapter_id = BASE_URL .. "/truyen/" .. novel_slug .. "/chuong-" .. (chapter_num + 1)
 
-            local html_for_title = fetchPage(url)
-            local chapter_title = url
-            if html_for_title then
-                local page_title = html_for_title:match("<title>(.-)</title>") or ""
-                chapter_title = page_title:match(" %- (Ch\xC6\xB0\xC6\xA1ng%s*%d+[^|]*)|")
-                             or page_title:match("(Ch\xC6\xB0\xC6\xA1ng%s*%d+[^|]*)")
-                             or page_title
-                chapter_title = chapter_title:match("^%s*(.-)%s*$")
-            end
+            -- Construct title from chapter number instead of fetching the HTML
+            -- page again just for the title — saves one HTTP round-trip per chapter.
+            local chapter_title = "Chương " .. chapter_num
             logger.dbg("itruyenchu: content API path succeeded")
             return {
                 title = chapter_title,

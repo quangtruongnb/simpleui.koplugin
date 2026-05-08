@@ -162,6 +162,31 @@ local function saveMetadata(adapter, novel, info, chapters)
     })
 end
 
+--- Return the chapter list from cached metadata, or nil if not cached.
+local function getCachedChapterList(adapter_id, novel_id)
+    local LibraryManager = lib("librarymanager")
+    local meta = LibraryManager.getNovelMetadata(adapter_id, novel_id)
+    if meta and type(meta.chapters) == "table" and #meta.chapters > 0 then
+        return meta.chapters
+    end
+    return nil
+end
+
+--- Fetch chapter list from adapter and cache it in metadata.
+--- Returns the chapter list.
+local function fetchAndCacheChapterList(adapter, novel)
+    local chapters = adapter:getChapterList(novel.novel_id) or {}
+    if #chapters > 0 then
+        saveMetadata(adapter, novel, nil, chapters)
+        -- Update total_chapters in the library entry
+        local LibraryManager = lib("librarymanager")
+        LibraryManager.updateNovel(novel.adapter_id, novel.novel_id, {
+            total_chapters = #chapters,
+        })
+    end
+    return chapters
+end
+
 local function markMetadataDownloaded(novel)
     local LibraryManager = lib("librarymanager")
     local meta = LibraryManager.getNovelMetadata(novel.adapter_id, novel.novel_id)
@@ -244,8 +269,12 @@ local function downloadChapters(novel, start_index, end_index, background)
     end
 
     requireLoginIfNeeded(adapter, function()
-        toast(_("Fetching chapter list..."), 2)
-        local chapters = adapter:getChapterList(novel.novel_id) or {}
+        -- Use cached chapter list; only fetch from network if not yet cached
+        local chapters = getCachedChapterList(novel.adapter_id, novel.novel_id)
+        if not chapters then
+            toast(_("Fetching chapter list..."), 2)
+            chapters = fetchAndCacheChapterList(adapter, novel)
+        end
         if #chapters == 0 then
             toast(_("No chapters found."), 3)
             return
@@ -270,7 +299,6 @@ local function downloadChapters(novel, start_index, end_index, background)
             return
         end
 
-        saveMetadata(adapter, novel, nil, chapters)
         Storage.ensureDataDirs()
 
         local DownloadManager = lib("downloadmanager")
@@ -294,12 +322,25 @@ local function downloadChapters(novel, start_index, end_index, background)
 
         DownloadManager.reset()
         DownloadManager.addChapters(novel.adapter_id, novel.novel_id, selected)
-        local progress = toast(string.format(_("Downloading 0/%d chapters..."), #selected), 120)
+        local queue_size = DownloadManager.getQueueSize()
+        if queue_size == 0 then
+            -- All chapters already downloaded, just regenerate EPUB
+            complete()
+            return
+        end
+        local progress = toast(string.format(_("Downloading 0/%d chapters..."), queue_size), 120)
         DownloadManager.start(AdapterLoader, {
             on_progress = function(p)
-                if progress and progress.text then
-                    progress.text = string.format(_("Downloading %d/%d chapters..."), p.completed, p.total)
-                    pcall(function() progress:refresh() end)
+                if progress then
+                    local new_text = string.format(_("Downloading %d/%d chapters..."), p.completed, p.total)
+                    if progress._message_text_widget then
+                        progress._message_text_widget:setText(new_text)
+                    elseif progress.text then
+                        progress.text = new_text
+                    end
+                    pcall(function()
+                        UIManager:setDirty(progress, "partial")
+                    end)
                 end
             end,
             on_complete = function()
@@ -413,6 +454,25 @@ local function showQuickActions(novel)
                 callback = function()
                     UIManager:close(dlg)
                     showRangeDialog(novel)
+                end,
+            }},
+            {{
+                text = _("Refresh Chapters"),
+                callback = function()
+                    UIManager:close(dlg)
+                    local _Storage, AdapterLoader = ensureBackend()
+                    local adapter = AdapterLoader.getAdapter(novel.adapter_id)
+                    if not adapter then
+                        toast(_("Adapter not found."), 3)
+                        return
+                    end
+                    requireLoginIfNeeded(adapter, function()
+                        toast(_("Fetching chapter list..."), 2)
+                        UIManager:scheduleIn(0.1, function()
+                            local chapters = fetchAndCacheChapterList(adapter, novel)
+                            toast(string.format(_("Updated: %d chapters."), #chapters), 3)
+                        end)
+                    end)
                 end,
             }},
             {{
