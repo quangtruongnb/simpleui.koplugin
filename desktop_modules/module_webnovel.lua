@@ -884,17 +884,50 @@ local function showMenu(title, items)
     return menu
 end
 
-local function showWebNovelTab()
-    ensureBackend()
-    local items = {
-        { text = _("Search Novels"), sub_item_table_func = function() return buildSearchMenu() end },
-        { text = _("Open from URL"), sub_item_table_func = function() return buildUrlMenu() end },
-        { text = _("Library"), sub_item_table_func = function() return buildLibraryMenu() end },
-        { text = _("Manage Adapters"), sub_item_table_func = function() return buildAdapterMenu() end },
-        { text = _("Authentication"), sub_item_table_func = function() return buildAuthMenu() end },
+local function buildLibraryMenuWithActions()
+    local _Storage, _AdapterLoader, LibraryManager = ensureBackend()
+    local novels = LibraryManager.getAllNovels()
+    local item_table = {}
+
+    -- Sub-menu at the top for Search, URL, Adapters, Auth
+    item_table[#item_table + 1] = {
+        text = _("☰ Menu"),
+        sub_item_table = {
+            { text = _("Search Novels"), sub_item_table_func = function() return buildSearchMenu() end },
+            { text = _("Open from URL"), sub_item_table_func = function() return buildUrlMenu() end },
+            { text = _("Manage Adapters"), sub_item_table_func = function() return buildAdapterMenu() end },
+            { text = _("Authentication"), sub_item_table_func = function() return buildAuthMenu() end },
+        },
     }
 
-    showMenu(_("WebNovel"), items)
+    -- Library items
+    if #novels == 0 then
+        item_table[#item_table + 1] = {
+            text = _("Library is empty. Use ☰ Menu above to search or add novels."),
+            enabled = false,
+        }
+    else
+        for _, novel in ipairs(novels) do
+            item_table[#item_table + 1] = {
+                text = novel.title or _("Untitled"),
+                mandatory = string.format("%s  %d/%d  %s",
+                    novel.author or "",
+                    downloadedCount(novel),
+                    tonumber(novel.total_chapters) or 0,
+                    novel.status or ""),
+                _novel = novel,
+                callback = function()
+                    if not openEpub(novel) then quickStart(novel) end
+                end,
+            }
+        end
+    end
+    return item_table
+end
+
+local function showWebNovelTab()
+    ensureBackend()
+    showMenu(_("WebNovel Library"), buildLibraryMenuWithActions())
 end
 
 local function buildCover(novel, d)
