@@ -260,7 +260,7 @@ local function requireLoginIfNeeded(adapter, continuation)
     user_dialog:onShowKeyboard()
 end
 
-local function downloadChapters(novel, start_index, end_index, background)
+local function downloadChapters(novel, start_index, end_index, background, force)
     local Storage, AdapterLoader, LibraryManager = ensureBackend()
     local adapter = AdapterLoader.getAdapter(novel.adapter_id)
     if not adapter then
@@ -321,7 +321,7 @@ local function downloadChapters(novel, start_index, end_index, background)
         end
 
         DownloadManager.reset()
-        DownloadManager.addChapters(novel.adapter_id, novel.novel_id, selected)
+        DownloadManager.addChapters(novel.adapter_id, novel.novel_id, selected, force)
         local queue_size = DownloadManager.getQueueSize()
         if queue_size == 0 then
             -- All chapters already downloaded, just regenerate EPUB
@@ -360,21 +360,24 @@ local function showRangeDialog(novel)
     dlg = InputDialog:new{
         title = _("Download range"),
         input = "1-10",
-        input_hint = _("Start-End"),
+        input_hint = _("Start-End  (add ! to force redownload)"),
         buttons = {{
             { text = _("Cancel"), id = "close", callback = function() UIManager:close(dlg) end },
             {
                 text = _("Download"),
                 callback = function()
                     local text = dlg:getInputText()
+                    -- Trailing "!" means force-redownload (skip existing files)
+                    local force = text:match("!%s*$") ~= nil
+                    text = text:gsub("!%s*$", "")
                     local a, b = text:match("^(%d+)%s*[%-%:]%s*(%d+)$")
                     if not a then a, b = text:match("^(%d+)%s+(%d+)$") end
                     if not a then
-                        toast(_("Use a range like 1-10."), 3)
+                        toast(_("Use a range like 1-10 or 1-10! to force redownload."), 3)
                         return
                     end
                     UIManager:close(dlg)
-                    downloadChapters(novel, tonumber(a), tonumber(b), false)
+                    downloadChapters(novel, tonumber(a), tonumber(b), false, force)
                 end,
             },
         }},

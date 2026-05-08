@@ -141,11 +141,11 @@ function DownloadManager.addTask(task)
     })
 end
 
-function DownloadManager.addChapters(adapter_id, novel_id, chapters)
+function DownloadManager.addChapters(adapter_id, novel_id, chapters, force)
     for _, chapter in ipairs(chapters) do
-        -- Skip chapters that are already downloaded on disk
+        -- Skip chapters that are already downloaded on disk (unless force)
         local chapter_path = LibraryManager.getChapterPath(adapter_id, novel_id, chapter.id)
-        if not Storage.fileExists(chapter_path) then
+        if force or not Storage.fileExists(chapter_path) then
             DownloadManager.addTask({
                 adapter_id = adapter_id,
                 novel_id = novel_id,
