@@ -328,23 +328,30 @@ local function downloadChapters(novel, start_index, end_index, background, force
             complete()
             return
         end
-        local progress = toast(string.format(_("Downloading 0/%d chapters..."), queue_size), 120)
+
+        -- Show a brief start notification instead of a persistent modal
+        toast(string.format(_("Downloading %d chapters…"), queue_size), 2)
+
+        -- Track which percentage milestones have been shown to avoid duplicates
+        local milestones = { 20, 40, 60, 80 }
+        local shown_milestones = {}
+
         DownloadManager.start(AdapterLoader, {
             on_progress = function(p)
-                if progress then
-                    local new_text = string.format(_("Downloading %d/%d chapters..."), p.completed, p.total)
-                    if progress._message_text_widget then
-                        progress._message_text_widget:setText(new_text)
-                    elseif progress.text then
-                        progress.text = new_text
+                -- Only notify at percentage milestones (20/40/60/80%) to
+                -- avoid screen flicker from per-chapter repaints on e-ink.
+                if p.total > 0 then
+                    local pct = math.floor(p.completed * 100 / p.total)
+                    for _i, m in ipairs(milestones) do
+                        if pct >= m and not shown_milestones[m] then
+                            shown_milestones[m] = true
+                            toast(string.format(_("%d%% downloaded"), m), 1)
+                            break -- show one milestone at a time
+                        end
                     end
-                    pcall(function()
-                        UIManager:setDirty(progress, "partial")
-                    end)
                 end
             end,
             on_complete = function()
-                if progress then pcall(function() UIManager:close(progress) end) end
                 complete()
             end,
             on_error = function(_task, err)
