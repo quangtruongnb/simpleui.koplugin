@@ -132,6 +132,21 @@ function Storage.deleteFile(filepath)
     return os.remove(filepath)
 end
 
+function Storage.removeDir(path)
+    if not Storage.dirExists(path) then return end
+    for entry in lfs.dir(path) do
+        if entry ~= "." and entry ~= ".." then
+            local full = path .. "/" .. entry
+            if lfs.attributes(full, "mode") == "directory" then
+                Storage.removeDir(full)
+            else
+                os.remove(full)
+            end
+        end
+    end
+    os.remove(path)
+end
+
 function Storage.sanitizeFilename(name)
     return name:gsub("[^%w%s%-_]", ""):gsub("%s+", "_"):sub(1, 100)
 end

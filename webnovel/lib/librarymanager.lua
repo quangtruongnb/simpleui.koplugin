@@ -104,6 +104,13 @@ function LibraryManager.removeNovel(adapter_id, novel_id)
             table.remove(library, i)
             LibraryManager.library = library
             LibraryManager.save()
+
+            -- Clean up stored files: novel directory and cover image
+            local novel_dir = LibraryManager.getNovelDir(adapter_id, novel_id)
+            Storage.removeDir(novel_dir)
+            local cover_path = Storage.getCoverPath(adapter_id, novel_id)
+            Storage.deleteFile(cover_path)
+
             return true
         end
     end

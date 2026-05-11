@@ -383,7 +383,7 @@ function Adapter:search(keyword, page)
                 id = item.slug,
                 title = item.title or item.slug,
                 author = item.tacGia or "",
-                cover_url = "https://assets.itruyenchu.org/book-cover/" .. item.slug .. "/banner-small.webp",
+                cover_url = "https://assets.itruyenchu.org/book-cover/" .. item.slug .. "/banner.webp",
                 url = BASE_URL .. "/truyen/" .. item.slug,
             })
         end
@@ -413,8 +413,9 @@ function Adapter:getNovelInfo(url_or_id)
     author = author and stripHTML(author) or ""
     logger.info("itruyenchu: getNovelInfo author=", author)
 
-    -- Cover image
-    local cover = html:match('src="(https://assets%.itruyenchu%.org/book%-cover/[^"]+banner%-small%.webp)"')
+    -- Cover image: banner.webp → banner-small.webp → any book-cover src
+    local cover = html:match('srcset="(https://assets%.itruyenchu%.org/book%-cover/[^"]+banner%.webp)"')
+                  or html:match('src="(https://assets%.itruyenchu%.org/book%-cover/[^"]+banner%-small%.webp)"')
                   or html:match('src="(https://assets%.itruyenchu%.org/book%-cover/[^"]+)"')
     logger.info("itruyenchu: getNovelInfo cover=", cover or "(none)")
 
