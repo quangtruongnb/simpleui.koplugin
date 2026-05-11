@@ -3,6 +3,7 @@ local Storage = require("webnovel/lib/storage")
 local ContentCleaner = require("webnovel/lib/contentcleaner")
 local LibraryManager = require("webnovel/lib/librarymanager")
 local Archiver = require("ffi/archiver")
+local lfs = require("libs/libkoreader-lfs")
 local logger = require("logger")
 
 local EpubGenerator = {}
@@ -52,10 +53,60 @@ function EpubGenerator.escapeXml(str)
     return str
 end
 
-function EpubGenerator.generateContentOpf(metadata, chapters)
+--- Detect the cover image media-type from a file path.
+-- Returns (media_type, epub_filename) or nil if no supported format.
+local function detectCoverFormat(cover_path)
+    local ext = cover_path:lower():match("%.(%w+)$")
+    local map = {
+        jpg  = { mime = "image/jpeg",    filename = "cover.jpg"  },
+        jpeg = { mime = "image/jpeg",    filename = "cover.jpg"  },
+        png  = { mime = "image/png",     filename = "cover.png"  },
+        webp = { mime = "image/webp",    filename = "cover.webp" },
+        gif  = { mime = "image/gif",     filename = "cover.gif"  },
+    }
+    local info = ext and map[ext]
+    if info then
+        return info.mime, info.filename
+    end
+    -- Default to JPEG when extension is unknown
+    return "image/jpeg", "cover.jpg"
+end
+
+function EpubGenerator.generateCoverXhtml(cover_filename)
+    return [[<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <title>Cover</title>
+  <style type="text/css">
+    body { margin: 0; padding: 0; text-align: center; }
+    img  { max-width: 100%; max-height: 100%; }
+  </style>
+</head>
+<body>
+  <div>
+    <img src="images/]] .. cover_filename .. [[" alt="Cover"/>
+  </div>
+</body>
+</html>]]
+end
+
+function EpubGenerator.generateContentOpf(metadata, chapters, cover_info)
     local uuid = EpubGenerator.generateUUID()
     local manifest_items = {}
     local spine_items = {}
+
+    -- Cover image + cover page entries
+    if cover_info then
+        table.insert(manifest_items, string.format(
+            '    <item id="cover-image" href="images/%s" media-type="%s" properties="cover-image"/>',
+            cover_info.filename, cover_info.mime
+        ))
+        table.insert(manifest_items,
+            '    <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>'
+        )
+        table.insert(spine_items, '    <itemref idref="cover"/>')
+    end
 
     for i, chapter in ipairs(chapters) do
         local id = "chapter" .. string.format("%03d", i)
@@ -66,6 +117,11 @@ function EpubGenerator.generateContentOpf(metadata, chapters)
         table.insert(spine_items, string.format('    <itemref idref="%s"/>', id))
     end
 
+    local cover_meta = ""
+    if cover_info then
+        cover_meta = '\n    <meta name="cover" content="cover-image"/>'
+    end
+
     return [[<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookId">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -73,7 +129,8 @@ function EpubGenerator.generateContentOpf(metadata, chapters)
     <dc:title>]] .. EpubGenerator.escapeXml(metadata.title) .. [[</dc:title>
     <dc:creator>]] .. EpubGenerator.escapeXml(metadata.author) .. [[</dc:creator>
     <dc:language>]] .. (metadata.language or "en") .. [[</dc:language>
-    <meta property="dcterms:modified">]] .. os.date("!%Y-%m-%dT%H:%M:%SZ") .. [[</meta>
+    <meta property="dcterms:modified">]] .. os.date("!%Y-%m-%dT%H:%M:%SZ") .. [[</meta>]] .. cover_meta .. [[
+
   </metadata>
   <manifest>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
@@ -145,6 +202,40 @@ function EpubGenerator.generate(adapter_id, novel_id)
     local novel_dir = LibraryManager.getNovelDir(adapter_id, novel_id)
     local epub_path = novel_dir .. "/novel.epub"
 
+    -- Detect cover image on disk; download from metadata.cover_url if missing
+    local cover_info = nil
+    local cover_path = novel.cover_path or Storage.getCoverPath(adapter_id, novel_id)
+    if not cover_path or lfs.attributes(cover_path, "mode") ~= "file" then
+        -- Try downloading cover from the URL stored in metadata
+        if metadata.cover_url and metadata.cover_url ~= "" then
+            cover_path = Storage.getCoverPath(adapter_id, novel_id)
+            Storage.ensureDir(cover_path:match("(.+)/[^/]+$"))
+            local Http = require("webnovel/lib/http")
+            local ok, err = Http.downloadFile(metadata.cover_url, cover_path)
+            if not ok then
+                logger.warn("EpubGenerator: cover download failed:", tostring(err))
+                cover_path = nil
+            else
+                logger.info("EpubGenerator: cover downloaded from", metadata.cover_url)
+            end
+        else
+            cover_path = nil
+        end
+    end
+    if cover_path and lfs.attributes(cover_path, "mode") == "file" then
+        local mime, filename = detectCoverFormat(cover_path)
+        local cover_data = Storage.readFile(cover_path)
+        if cover_data and #cover_data > 0 then
+            cover_info = {
+                path = cover_path,
+                mime = mime,
+                filename = filename,
+                data = cover_data,
+            }
+            logger.info("EpubGenerator: cover found", cover_path, mime)
+        end
+    end
+
     local chapters = {}
     for _, ch in ipairs(metadata.chapters or {}) do
         if ch.downloaded then
@@ -189,12 +280,20 @@ function EpubGenerator.generate(adapter_id, novel_id)
     writer:addFileFromMemory("META-INF/container.xml", CONTAINER_XML)
     writer:addFileFromMemory("OEBPS/style.css", STYLE_CSS)
 
+    -- Add cover image and cover page
+    if cover_info then
+        writer:setZipCompression("store")  -- images don't compress well
+        writer:addFileFromMemory("OEBPS/images/" .. cover_info.filename, cover_info.data)
+        writer:setZipCompression("deflate")
+        writer:addFileFromMemory("OEBPS/cover.xhtml", EpubGenerator.generateCoverXhtml(cover_info.filename))
+    end
+
     for _, chapter in ipairs(chapters) do
         local xhtml = EpubGenerator.generateChapterXhtml(chapter.id, chapter.title, chapter.content)
         writer:addFileFromMemory("OEBPS/chapters/" .. chapter.id .. ".xhtml", xhtml)
     end
 
-    writer:addFileFromMemory("OEBPS/content.opf", EpubGenerator.generateContentOpf(metadata, chapters))
+    writer:addFileFromMemory("OEBPS/content.opf", EpubGenerator.generateContentOpf(metadata, chapters, cover_info))
     writer:addFileFromMemory("OEBPS/toc.ncx", EpubGenerator.generateTocNcx(metadata, chapters))
 
     writer:close()
