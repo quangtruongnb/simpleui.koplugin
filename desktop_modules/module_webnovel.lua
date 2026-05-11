@@ -177,9 +177,10 @@ end
 local function fetchAndCacheChapterList(adapter, novel)
     local chapters = adapter:getChapterList(novel.novel_id) or {}
     if #chapters > 0 then
-        saveMetadata(adapter, novel, nil, chapters)
-        -- Update total_chapters in the library entry
+        -- Pass existing metadata as info so fields like cover_url are preserved
         local LibraryManager = lib("librarymanager")
+        local existing_meta = LibraryManager.getNovelMetadata(adapter.id, novel.novel_id)
+        saveMetadata(adapter, novel, existing_meta, chapters)
         LibraryManager.updateNovel(novel.adapter_id, novel.novel_id, {
             total_chapters = #chapters,
         })
