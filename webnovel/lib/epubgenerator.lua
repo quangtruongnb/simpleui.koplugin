@@ -55,21 +55,60 @@ end
 
 --- Detect the cover image media-type from a file path.
 -- Returns (media_type, epub_filename) or nil if no supported format.
+-- NOTE: WebP is intentionally excluded — it is not a core EPUB media type.
+-- WebP covers are converted to PNG before reaching this function.
 local function detectCoverFormat(cover_path)
     local ext = cover_path:lower():match("%.(%w+)$")
     local map = {
         jpg  = { mime = "image/jpeg",    filename = "cover.jpg"  },
         jpeg = { mime = "image/jpeg",    filename = "cover.jpg"  },
         png  = { mime = "image/png",     filename = "cover.png"  },
-        webp = { mime = "image/webp",    filename = "cover.webp" },
         gif  = { mime = "image/gif",     filename = "cover.gif"  },
     }
     local info = ext and map[ext]
     if info then
         return info.mime, info.filename
     end
-    -- Default to JPEG when extension is unknown
-    return "image/jpeg", "cover.jpg"
+    -- Default to PNG for unknown extensions (safest EPUB-compatible format)
+    return "image/png", "cover.png"
+end
+
+--- Returns true if the file at `path` is a WebP image (by extension or magic bytes).
+local function isWebpFile(path)
+    local ext = path:lower():match("%.(%w+)$")
+    if ext == "webp" then return true end
+    -- Also check magic bytes: WebP files start with "RIFF....WEBP"
+    local f = io.open(path, "rb")
+    if not f then return false end
+    local header = f:read(12)
+    f:close()
+    if header and #header >= 12 then
+        return header:sub(1, 4) == "RIFF" and header:sub(9, 12) == "WEBP"
+    end
+    return false
+end
+
+--- Convert a WebP image file to PNG using KOReader's RenderImage + BlitBuffer.
+-- Returns the path to the new PNG file on success, or nil on failure.
+local function convertWebpToPng(webp_path, png_path)
+    local ok_ri, RenderImage = pcall(require, "ui/renderimage")
+    if not ok_ri or not RenderImage then
+        logger.warn("EpubGenerator: RenderImage not available for WebP conversion")
+        return nil
+    end
+    local bb = RenderImage:renderImageFile(webp_path, false)
+    if not bb then
+        logger.warn("EpubGenerator: failed to decode WebP:", webp_path)
+        return nil
+    end
+    local write_ok = pcall(function() bb:writePNG(png_path) end)
+    pcall(function() bb:free() end)
+    if not write_ok then
+        logger.warn("EpubGenerator: failed to write PNG:", png_path)
+        return nil
+    end
+    logger.info("EpubGenerator: converted WebP to PNG:", png_path)
+    return png_path
 end
 
 function EpubGenerator.generateCoverXhtml(cover_filename)
@@ -223,8 +262,24 @@ function EpubGenerator.generate(adapter_id, novel_id)
         end
     end
     if cover_path and lfs.attributes(cover_path, "mode") == "file" then
+        -- Convert WebP to PNG for EPUB compatibility (WebP is not a core EPUB media type)
+        if isWebpFile(cover_path) then
+            local png_path = cover_path:gsub("%.%w+$", ".png")
+            local converted = convertWebpToPng(cover_path, png_path)
+            if converted then
+                cover_path = converted
+            else
+                logger.warn("EpubGenerator: WebP conversion failed, skipping cover")
+                cover_path = nil
+            end
+        end
+    end
+    if cover_path and lfs.attributes(cover_path, "mode") == "file" then
         local mime, filename = detectCoverFormat(cover_path)
-        local cover_data = Storage.readFile(cover_path)
+        -- Read cover as binary (Storage.readFile uses text mode which can corrupt images)
+        local f = io.open(cover_path, "rb")
+        local cover_data = f and f:read("*a")
+        if f then f:close() end
         if cover_data and #cover_data > 0 then
             cover_info = {
                 path = cover_path,
